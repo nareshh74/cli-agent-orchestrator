@@ -13,6 +13,9 @@ from cli_agent_orchestrator.security.auth import get_local_bearer
 from cli_agent_orchestrator.services.elastic_worker_gateway import (
     elastic_worker_gateway_headers,
 )
+from cli_agent_orchestrator.services.everos_memory import everos_url
+from cli_agent_orchestrator.services.everos_memory import recall as everos_recall
+from cli_agent_orchestrator.services.everos_memory import store as everos_store
 from cli_agent_orchestrator.services.memory_service import (
     ForgetResult,
     MemoryPartialWriteError,
@@ -87,7 +90,7 @@ async def store_memory(
     terminal_context: Optional[dict[str, Any]],
 ):
     if not remote_memory_url():
-        return await MemoryService().store(
+        stored = await MemoryService().store(
             content=content,
             scope=scope,
             memory_type=memory_type,
@@ -95,6 +98,11 @@ async def store_memory(
             tags=tags,
             terminal_context=terminal_context,
         )
+        if everos_url():
+            await asyncio.to_thread(
+                everos_store, content, session_id=f"cao:{scope}:{key or 'auto'}"
+            )
+        return stored
     payload = await asyncio.to_thread(
         _post,
         "/internal/memory/store",
@@ -219,10 +227,15 @@ async def forget_memory(
 def memory_context_for_terminal(terminal_id: str, task_description: str = "") -> str:
     service = MemoryService()
     if not remote_memory_url():
-        return service.get_curated_memory_context(
+        local = service.get_curated_memory_context(
             terminal_id,
             task_description=task_description,
         )
+        episodes = everos_recall(task_description) if everos_url() else []
+        if not episodes:
+            return local
+        block = "## EverOS memory\n" + "\n".join(f"- {e}" for e in episodes)
+        return f"{local}\n\n{block}" if local else block
     # The operator's local kill switch binds the remote owner too (#1071). This
     # is the single choke point for all five callers of this function
     # (terminal_service.inject_memory_context, frozen_run_memory._resolve_live,
